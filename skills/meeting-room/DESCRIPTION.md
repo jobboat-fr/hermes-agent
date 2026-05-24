@@ -6,4 +6,4 @@ The agent listens to spoken conversation via STT (Groq Whisper), decides when to
 using a multi-provider judge (Claude + GPT-4o + Gemini), and speaks via TTS (ElevenLabs)
 when the floor is granted.
 
-Contribution to hermes-agent by the VIGIL team. Credits: NousResearch.
+An open-source contribution to hermes-agent. Credits: NousResearch.

@@ -14,7 +14,8 @@ Endpoints:
   GET  /ready                  Readiness probe (checks provider keys)
 
 Authentication: Bearer token via MEETING_ROOM_API_TOKEN env var.
-If MEETING_ROOM_API_TOKEN is not set, the server runs open (dev mode).
+If MEETING_ROOM_API_TOKEN is not set, the server runs open only in explicit
+local development mode. Production refuses protected requests without a token.
 
 Usage:
   python -m adapters.meeting_room.server
@@ -24,6 +25,7 @@ Usage:
 import os
 import logging
 import base64
+import hmac
 from typing import Any
 
 from fastapi import FastAPI, Depends, HTTPException, Request
@@ -40,6 +42,7 @@ logger = logging.getLogger("meeting_room.server")
 API_TOKEN = os.getenv("MEETING_ROOM_API_TOKEN", "")
 HOST      = os.getenv("MEETING_ROOM_HOST", "0.0.0.0")
 PORT      = int(os.getenv("MEETING_ROOM_PORT", "8790"))
+PROD_ENV_VALUES = {"production", "prod", "railway", "render", "fly", "vercel"}
 
 app = FastAPI(
     title="Hermes Meeting Room",
@@ -57,10 +60,29 @@ _active_rooms: dict[str, dict] = {}
 
 # ─── Auth ─────────────────────────────────────────────────────────────────────
 
+def is_production_mode() -> bool:
+    """Return True when protected endpoints must never run tokenless."""
+    explicit = os.getenv("MEETING_ROOM_REQUIRE_TOKEN", "").lower()
+    if explicit in {"1", "true", "yes", "on"}:
+        return True
+    if explicit in {"0", "false", "no", "off"}:
+        return False
+    env_values = [
+        os.getenv("ENVIRONMENT", ""),
+        os.getenv("APP_ENV", ""),
+        os.getenv("NODE_ENV", ""),
+        os.getenv("HERMES_ENV", ""),
+        os.getenv("RAILWAY_ENVIRONMENT_NAME", ""),
+    ]
+    return any(value.lower() in PROD_ENV_VALUES for value in env_values if value)
+
+
 def verify_token(credentials: HTTPAuthorizationCredentials | None = Depends(security)):
     if not API_TOKEN:
+        if is_production_mode():
+            raise HTTPException(status_code=503, detail="MEETING_ROOM_API_TOKEN_REQUIRED")
         return "dev_open"
-    if credentials is None or credentials.credentials != API_TOKEN:
+    if credentials is None or not hmac.compare_digest(credentials.credentials, API_TOKEN):
         raise HTTPException(status_code=401, detail="INVALID_TOKEN")
     return credentials.credentials
 
@@ -135,15 +157,20 @@ async def health():
 async def ready():
     from .stt import is_configured as stt_ok
     from .tts import is_configured as tts_ok
+    from .livekit_agent import readiness as livekit_readiness
+    livekit = livekit_readiness()
     return {
         "ok":                    True,
+        "production_mode":       is_production_mode(),
+        "auth_required":         bool(API_TOKEN) or is_production_mode(),
         "token_configured":      bool(API_TOKEN),
         "stt_configured":        stt_ok(),
         "tts_configured":        tts_ok(),
         "anthropic_configured":  bool(os.getenv("ANTHROPIC_API_KEY")),
         "openai_configured":     bool(os.getenv("OPENAI_API_KEY")),
         "google_configured":     bool(os.getenv("GOOGLE_API_KEY")),
-        "livekit_configured":    bool(os.getenv("LIVEKIT_URL")),
+        "livekit_configured":    livekit["configured"],
+        "livekit_agent":         livekit,
         "active_rooms":          len(_active_rooms),
     }
 
@@ -396,12 +423,13 @@ def _build_advisor_system(advisor: dict, topic: str) -> str:
 
 
 async def _livekit_join(body: JoinBody) -> dict | None:
-    """Phase 2 — LiveKit participant join. Returns None until implemented."""
+    """Phase 2 — LiveKit participant join/control-plane handoff."""
     try:
-        from adapters.meeting_room.livekit_agent import join_as_advisor
+        from .livekit_agent import join_as_advisor
         return await join_as_advisor(body)
-    except ImportError:
-        return {"status": "not_yet_implemented", "phase": 2}
+    except Exception as exc:
+        logger.exception("livekit join failed for room=%s advisor=%s", body.room_id, body.advisor_id)
+        return {"status": "error", "phase": 2, "error": str(exc)}
 
 
 # ─── Entrypoint ───────────────────────────────────────────────────────────────

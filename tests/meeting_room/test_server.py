@@ -63,9 +63,9 @@ def test_ready_returns_all_fields(client):
     assert r.status_code == 200
     data = r.json()
     for field in (
-        "ok", "token_configured", "stt_configured", "tts_configured",
+        "ok", "production_mode", "auth_required", "token_configured", "stt_configured", "tts_configured",
         "anthropic_configured", "openai_configured", "google_configured",
-        "livekit_configured", "active_rooms",
+        "livekit_configured", "livekit_agent", "active_rooms",
     ):
         assert field in data, f"Missing field: {field}"
 
@@ -133,6 +133,20 @@ def test_dev_mode_no_token_needed(client):
     assert r.status_code == 200
 
 
+def test_production_requires_token_even_if_missing_env():
+    from adapters.meeting_room import server as srv
+    original = srv.API_TOKEN
+    srv.API_TOKEN = ""
+    try:
+        with patch.dict(os.environ, {"MEETING_ROOM_REQUIRE_TOKEN": "true"}):
+            with TestClient(srv.app) as c:
+                r = c.get("/meeting/status")
+        assert r.status_code == 503
+        assert r.json()["detail"] == "MEETING_ROOM_API_TOKEN_REQUIRED"
+    finally:
+        srv.API_TOKEN = original
+
+
 # ── Meeting status ────────────────────────────────────────────────────────────
 
 def test_status_empty(client):
@@ -183,8 +197,8 @@ def test_join_all_four_advisors(client):
         assert r.status_code == 200, f"join failed for {advisor_id}"
 
 
-def test_join_livekit_stub(client):
-    """Phase 2 not implemented — should return stub, not error."""
+def test_join_livekit_control_plane(client):
+    """Phase 2 returns truthful worker status, not a fake media join."""
     r = client.post("/meeting/join", json={
         "room_id": "room-lk",
         "advisor_id": "cto",
@@ -193,7 +207,7 @@ def test_join_livekit_stub(client):
     assert r.status_code == 200
     data = r.json()
     assert data["livekit"] is not None
-    assert data["livekit"]["status"] == "not_yet_implemented"
+    assert data["livekit"]["status"] in {"control_plane_ready", "media_worker_ready"}
     assert data["livekit"]["phase"] == 2
 
 

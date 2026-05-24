@@ -7,7 +7,7 @@ description: >
   meeting room. Designed as a silent advisor — only raises its hand when it
   has something concrete and non-redundant to add.
 version: 1.0.0
-author: NousResearch / VIGIL contribution
+author: NousResearch
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
@@ -132,7 +132,7 @@ Default voices per advisor (ElevenLabs):
 | Product | Bella | EXAVITQu4vr4xnSDxMaL |
 | Chairman | Antoni | ErXwobaYiN019PkySvjV |
 
-Override via `VIGIL_VOICE_{ADVISOR_ID}` env vars or `config/advisors.toml`.
+Override via `MEETING_VOICE_{ADVISOR_ID}` env vars or `config/advisors.toml`.
 
 ## HTTP interface
 
@@ -147,15 +147,15 @@ GET  /meeting/status      — room list + advisor states
 GET  /health              — liveness probe
 ```
 
-All endpoints require `Authorization: Bearer $VIGIL_API_TOKEN`.
+All endpoints require `Authorization: Bearer $MEETING_ROOM_API_TOKEN`.
 
-## Integration with backendv2
+## Integration with your backend
 
-When `VIGIL_AGENT_URL` is set in backendv2's Railway env, the meeting room routes
-delegate AI participation to this skill:
+When `MEETING_ROOM_URL` is set in your backend's environment, meeting room routes
+can delegate AI participation to this skill:
 
-- `POST /v1/rooms/:id/ai/join` → calls `POST $VIGIL_AGENT_URL/meeting/join`
-- `POST /v1/rooms/:id/ai/leave` → calls `POST $VIGIL_AGENT_URL/meeting/leave`
+- `POST /v1/rooms/:id/ai/join` → calls `POST $MEETING_ROOM_URL/meeting/join`
+- `POST /v1/rooms/:id/ai/leave` → calls `POST $MEETING_ROOM_URL/meeting/leave`
 
 This removes the browser-side audio capture loop entirely — the agent handles
 STT/TTS server-side as a real LiveKit participant.
