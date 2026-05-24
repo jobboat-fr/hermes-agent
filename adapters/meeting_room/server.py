@@ -36,6 +36,7 @@ from pydantic import BaseModel, Field
 from . import short_term_memory as stm
 from .intervention import check_intervention
 from .council.advisors import ADVISORS, get_advisor
+from .room_registry import active_rooms as _active_rooms  # shared with native tool
 
 logger = logging.getLogger("meeting_room.server")
 
@@ -52,10 +53,6 @@ app = FastAPI(
 )
 
 security = HTTPBearer(auto_error=False)
-
-# ─── Active rooms registry (in-memory) ───────────────────────────────────────
-# room_id → { advisor_id, topic, joined_at, status }
-_active_rooms: dict[str, dict] = {}
 
 
 # ─── Auth ─────────────────────────────────────────────────────────────────────

@@ -150,6 +150,26 @@ TOOLSETS = {
         "tools": ["mixture_of_agents"],
         "includes": []
     },
+
+    "meeting_room": {
+        "description": (
+            "AI advisor that joins live meetings as a voice participant. "
+            "Listens via STT (Groq Whisper), decides when to intervene using "
+            "a multi-provider judge (Claude + GPT-4o + Gemini), and speaks via "
+            "TTS (ElevenLabs). Advisor personas: CFO, CTO, COO, CRM, Legal, Product."
+        ),
+        "tools": [
+            "meeting_join",
+            "meeting_leave",
+            "meeting_transcript",
+            "meeting_check",
+            "meeting_council",
+            "meeting_status",
+            "meeting_tts",
+            "meeting_stt",
+        ],
+        "includes": [],
+    },
     
     "skills": {
         "description": "Access, create, edit, and manage skill documents with specialized instructions and knowledge",

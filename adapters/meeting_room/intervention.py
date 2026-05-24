@@ -209,29 +209,46 @@ async def _run_judge(
 
 async def _llm_call(*, system: str, user: str, temperature: float, max_tokens: int) -> str:
     """
-    Routes to the hermes multi-provider client.
-    Falls back to a direct Anthropic call if hermes internals are unavailable.
+    Route to the best available LLM backend.
+
+    Resolution order:
+    1. hermes auxiliary_client.call_llm — respects the user's configured
+       provider/model (Anthropic, OpenAI, OpenRouter, Nous Portal, etc.)
+    2. Direct Anthropic AsyncAnthropic SDK — fallback when running outside
+       the main hermes process (e.g. standalone HTTP server mode).
+
+    The auxiliary client is synchronous; we offload it to a thread so
+    the meeting-room's async fan-out can stay non-blocking.
     """
-    # Try hermes provider first (respects user's configured model)
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": user},
+    ]
+
+    # 1 — hermes native: respects whatever model/provider the user configured
     try:
-        from agent.anthropic_adapter import call_anthropic_async
-        resp = await call_anthropic_async(
-            messages=[{"role": "user", "content": user}],
-            system=system,
-            temperature=temperature,
-            max_tokens=max_tokens,
+        from agent.auxiliary_client import call_llm
+        loop = asyncio.get_event_loop()
+        resp = await loop.run_in_executor(
+            None,
+            lambda: call_llm(
+                task="meeting",
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            ),
         )
-        return resp.get("content", "") or ""
-    except ImportError:
+        return resp.choices[0].message.content or ""
+    except Exception:
         pass
 
-    # Direct Anthropic fallback
+    # 2 — direct Anthropic SDK fallback (standalone / container mode)
     anthropic_key = os.getenv("ANTHROPIC_API_KEY", "")
     if anthropic_key:
         from anthropic import AsyncAnthropic
         client = AsyncAnthropic(api_key=anthropic_key)
         msg = await client.messages.create(
-            model=os.getenv("COUNCIL_PRIMARY_MODEL", "claude-sonnet-4-5-20250929"),
+            model=os.getenv("COUNCIL_PRIMARY_MODEL", "claude-sonnet-4-5"),
             system=system,
             messages=[{"role": "user", "content": user}],
             temperature=temperature,
@@ -239,4 +256,7 @@ async def _llm_call(*, system: str, user: str, temperature: float, max_tokens: i
         )
         return msg.content[0].text if msg.content else ""
 
-    raise RuntimeError("No LLM provider available. Set ANTHROPIC_API_KEY.")
+    raise RuntimeError(
+        "No LLM provider available for meeting-room intervention judge. "
+        "Set ANTHROPIC_API_KEY, OPENAI_API_KEY, or OPENROUTER_API_KEY."
+    )

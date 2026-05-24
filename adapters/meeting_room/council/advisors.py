@@ -78,6 +78,32 @@ ADVISORS: dict[str, AdvisorConfig] = {
             "outreach", "cold email", "warm lead", "hot lead",
         ],
     },
+    "legal": {
+        "id":        "legal",
+        "name":      "Legal",
+        "specialty": "Compliance, Risk & Contracts",
+        "color":     "#8b5cf6",   # violet
+        "voice_id":  os.getenv("MEETING_VOICE_LEGAL", "TxGEqnHWrfWFTfGW9XjX"),  # Josh
+        "triggers":  [
+            "contract", "contrat", "clause", "liability", "responsabilité",
+            "compliance", "conformité", "rgpd", "gdpr", "legal", "juridique",
+            "terms", "conditions", "nda", "agreement", "ip", "intellectual property",
+            "regulation", "audit", "risk", "risque", "warranty", "garantie",
+        ],
+    },
+    "product": {
+        "id":        "product",
+        "name":      "Product",
+        "specialty": "UX, Features & Roadmap",
+        "color":     "#ec4899",   # pink
+        "voice_id":  os.getenv("MEETING_VOICE_PRODUCT", "EXAVITQu4vr4xnSDxMaL"),  # Bella
+        "triggers":  [
+            "feature", "fonctionnalité", "ux", "user experience", "design",
+            "roadmap", "backlog", "sprint", "user story", "persona",
+            "prototype", "wireframe", "a/b test", "mvp", "launch",
+            "feedback", "onboarding", "retention", "engagement",
+        ],
+    },
 }
 
 

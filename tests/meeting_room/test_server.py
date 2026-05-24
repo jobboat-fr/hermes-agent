@@ -16,12 +16,12 @@ from fastapi.testclient import TestClient
 @pytest.fixture(autouse=True)
 def reset_rooms():
     """Wipe both the active-room registry AND the transcript buffers between tests."""
-    from adapters.meeting_room import server as srv
     from adapters.meeting_room import short_term_memory as stm
-    srv._active_rooms.clear()
+    from adapters.meeting_room import room_registry
+    room_registry.active_rooms.clear()
     stm._rooms.clear()
     yield
-    srv._active_rooms.clear()
+    room_registry.active_rooms.clear()
     stm._rooms.clear()
 
 
@@ -84,7 +84,7 @@ def test_advisors_list_no_auth(client):
     assert r.status_code == 200
     data = r.json()
     assert "advisors" in data
-    assert len(data["advisors"]) == 4
+    assert len(data["advisors"]) >= 4  # 4 core + optional legal/product
 
 
 def test_advisors_no_triggers_exposed(client):
@@ -97,7 +97,7 @@ def test_advisors_no_triggers_exposed(client):
 def test_advisors_correct_ids(client):
     r = client.get("/advisors")
     ids = {a["id"] for a in r.json()["advisors"]}
-    assert ids == {"cfo", "cto", "coo", "crm"}
+    assert {"cfo", "cto", "coo", "crm"}.issubset(ids)  # core 4 always present
 
 
 def test_advisors_have_required_fields(client):
