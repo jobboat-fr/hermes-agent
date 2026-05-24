@@ -1,0 +1,59 @@
+# ─────────────────────────────────────────────────────────────────
+# Hermes Meeting Room — docker compose (OVH / standalone server)
+#
+# Usage:
+#   cp docker/meeting-room/.env.example docker/meeting-room/.env
+#   # fill in your API keys in .env
+#   docker compose -f docker/meeting-room/docker-compose.yml up -d
+#
+# The server binds to 127.0.0.1:8790 by default.
+# Put nginx in front if you need HTTPS or an external domain:
+#   see docker/meeting-room/nginx.conf.example
+#
+# Security notes:
+#   - MEETING_ROOM_API_TOKEN is required in production.
+#     Leave it empty only for local dev (open / no-auth mode).
+#   - Never expose port 8790 directly on a public interface.
+#     Use the nginx reverse proxy with TLS termination.
+# ─────────────────────────────────────────────────────────────────
+
+services:
+  meeting-room:
+    build:
+      context: ../..                         # hermes-agent repo root
+      dockerfile: docker/meeting-room/Dockerfile
+    image: hermes-meeting-room:latest
+    container_name: hermes-meeting-room
+    restart: unless-stopped
+
+    # Bind to localhost only — nginx handles external access.
+    # Change to "0.0.0.0:8790:8790" only if you add auth at the network edge.
+    ports:
+      - "127.0.0.1:8790:8790"
+
+    env_file:
+      - .env
+
+    # Persistent data: meeting transcripts & work-order store
+    volumes:
+      - meeting_room_data:/app/data
+
+    # Graceful shutdown — give uvicorn 30 s to drain in-flight requests
+    stop_grace_period: 30s
+
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8790/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+volumes:
+  meeting_room_data:
+    driver: local
