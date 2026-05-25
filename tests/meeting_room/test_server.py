@@ -14,15 +14,19 @@ from fastapi.testclient import TestClient
 # ── Fixtures ──────────────────────────────────────────────────────────────────
 
 @pytest.fixture(autouse=True)
-def reset_rooms():
+def reset_rooms(tmp_path, monkeypatch):
     """Wipe both the active-room registry AND the transcript buffers between tests."""
-    from adapters.meeting_room import short_term_memory as stm
-    from adapters.meeting_room import room_registry
+    monkeypatch.setenv("AZZCO_DATA_ROOT", str(tmp_path))
+    from adapters.meeting_room import escalation, evidence_store, room_registry, short_term_memory as stm
     room_registry.active_rooms.clear()
     stm._rooms.clear()
+    escalation.clear()
+    evidence_store._ROOM_DIRS.clear()
     yield
     room_registry.active_rooms.clear()
     stm._rooms.clear()
+    escalation.clear()
+    evidence_store._ROOM_DIRS.clear()
 
 
 @pytest.fixture()
@@ -64,6 +68,7 @@ def test_ready_returns_all_fields(client):
     data = r.json()
     for field in (
         "ok", "production_mode", "auth_required", "token_configured", "stt_configured", "tts_configured",
+        "tavus_configured", "evidence_root",
         "anthropic_configured", "openai_configured", "google_configured",
         "livekit_configured", "livekit_agent", "active_rooms",
     ):
@@ -318,6 +323,88 @@ def test_transcript_explicit_speaker_id(client):
 
 # ── STT ───────────────────────────────────────────────────────────────────────
 
+def test_transcript_extracts_commitment(client):
+    r = client.post("/meeting/transcript", json={
+        "room_id": "room-commit",
+        "text": "I will send the revised contract.",
+        "speaker_name": "Alice",
+    })
+    data = r.json()
+    assert len(data["commitments"]) == 1
+    assert data["commitments"][0]["speaker_name"] == "Alice"
+
+
+def test_preflight_endpoint_persists_legal_gate(client):
+    r = client.post("/meeting/preflight", json={
+        "room_id": "room-preflight",
+        "topic": "Vendor contract review",
+        "active_advisors": ["legal", "cfo"],
+        "policy": {"owner_scope": "host_approval"},
+    })
+    assert r.status_code == 200
+    data = r.json()
+    assert data["ok"] is True
+    assert data["preflight"]["requires_legal_review"] is True
+    assert "manifest.json" in data["evidence"]["manifest"]
+
+
+def test_join_can_create_tavus_avatar(client):
+    avatar = {
+        "ok": True,
+        "provider": "tavus",
+        "pipeline_mode": "echo",
+        "room_id": "room-avatar",
+        "advisor_id": "cfo",
+        "persona_id": "p-1",
+        "conversation_id": "c-1",
+        "conversation_url": "https://example.test/c-1",
+        "meeting_token": "secret-token",
+    }
+    with patch("adapters.meeting_room.tavus.create_conversation",
+               new=AsyncMock(return_value=avatar)):
+        r = client.post("/meeting/join", json={
+            "room_id": "room-avatar",
+            "advisor_id": "cfo",
+            "avatar": {"provider": "tavus", "tavus_api_key": "tvk-user"},
+        })
+    assert r.status_code == 200
+    data = r.json()
+    assert data["avatar"]["conversation_id"] == "c-1"
+    assert "meeting_token" not in client.get("/meeting/status").json()["rooms"][0]["avatar"]
+
+
+def test_tavus_avatar_endpoint(client):
+    avatar = {
+        "ok": True,
+        "provider": "tavus",
+        "room_id": "room-avatar-2",
+        "advisor_id": "cto",
+        "conversation_id": "c-2",
+        "conversation_url": "https://example.test/c-2",
+    }
+    with patch("adapters.meeting_room.tavus.create_conversation",
+               new=AsyncMock(return_value=avatar)):
+        r = client.post("/meeting/avatar/tavus", json={
+            "room_id": "room-avatar-2",
+            "advisor_id": "cto",
+            "tavus_api_key": "tvk-user",
+        })
+    assert r.status_code == 200
+    assert r.json()["conversation_id"] == "c-2"
+
+
+def test_tavus_echo_endpoint(client):
+    r = client.post("/meeting/avatar/tavus/echo", json={
+        "room_id": "room-avatar-3",
+        "conversation_id": "c-3",
+        "text": "Here is the CTO view.",
+    })
+    assert r.status_code == 200
+    data = r.json()
+    assert data["payload"]["event_type"] == "conversation.echo"
+    assert data["payload"]["properties"]["text"] == "Here is the CTO view."
+
+
 def test_stt_unavailable_without_groq_key(client):
     with patch("adapters.meeting_room.stt.is_configured", return_value=False):
         r = client.post("/meeting/stt", json={
@@ -476,7 +563,8 @@ def test_check_silence_guard(client):
     assert data["reason"] == "silence_guard"
 
 
-def test_check_intervention_wants_to_speak(client):
+def test_check_intervention_escalates_by_default(client):
+    client.post("/meeting/join", json={"room_id": "room-1", "advisor_id": "cfo"})
     result = {
         "speak":           True,
         "message":         "Our burn rate needs immediate attention.",
@@ -493,10 +581,39 @@ def test_check_intervention_wants_to_speak(client):
         })
     assert r.status_code == 200
     data = r.json()
-    assert data["speak"] is True
-    assert "burn rate" in data["message"]
+    assert data["speak"] is False
+    assert data["escalation_required"] is True
+    assert "burn rate" in data["proposed_message"]
     assert data["urgency"] == 8
     assert "cfo" in data["touched_advisors"]
+    assert "escalation_id" in data
+
+
+def test_check_intervention_allows_autonomous_low_risk_speech(client):
+    client.post("/meeting/join", json={
+        "room_id": "room-auto",
+        "advisor_id": "cfo",
+        "policy": {"owner_scope": "autonomous", "worker_can_decide_alone": True},
+    })
+    result = {
+        "speak":           True,
+        "message":         "One option is to defer noncritical spend for two weeks.",
+        "urgency":         "normal",
+        "reason":          "finance option",
+        "touched_advisors": ["cfo"],
+    }
+    with patch("adapters.meeting_room.server.check_intervention",
+               new=AsyncMock(return_value=result)):
+        r = client.post("/meeting/check", json={
+            "room_id": "room-auto",
+            "topic":   "Q4 planning",
+            "active_advisors": ["cfo"],
+        })
+    assert r.status_code == 200
+    data = r.json()
+    assert data["speak"] is True
+    assert data["escalation_required"] is False
+    assert data["gate"]["action"] == "allow"
 
 
 def test_check_uses_room_topic_when_not_provided(client):
@@ -517,6 +634,37 @@ def test_check_uses_room_topic_when_not_provided(client):
 
 
 # ── Council analyze ───────────────────────────────────────────────────────────
+
+def test_escalation_approval_resumes_with_context(client):
+    client.post("/meeting/join", json={"room_id": "room-gate", "advisor_id": "legal"})
+    client.post("/meeting/transcript", json={
+        "room_id": "room-gate",
+        "text": "The vendor liability clause changed.",
+        "speaker_name": "Alice",
+    })
+    result = {
+        "speak": True,
+        "message": "Pause signature until legal reviews the liability clause.",
+        "urgency": "high",
+        "reason": "legal risk",
+        "touched_advisors": ["legal"],
+    }
+    with patch("adapters.meeting_room.server.check_intervention",
+               new=AsyncMock(return_value=result)):
+        gated = client.post("/meeting/check", json={"room_id": "room-gate"}).json()
+
+    pending = client.get("/meeting/escalations/room-gate").json()["escalations"]
+    assert len(pending) == 1
+
+    resumed = client.post("/meeting/escalation/respond", json={
+        "room_id": "room-gate",
+        "escalation_id": gated["escalation_id"],
+        "approved": True,
+        "approver": "host",
+    }).json()
+    assert resumed["speak"] is True
+    assert resumed["utterance"]["kind"] == "ai"
+
 
 def test_council_analyze_returns_verdict(client):
     mock_record = {
@@ -601,7 +749,11 @@ def test_full_lifecycle_join_transcript_check_leave(client):
     Asserts state at each step.
     """
     # 1. Join
-    r = client.post("/meeting/join", json={"room_id": "e2e-room", "advisor_id": "cto"})
+    r = client.post("/meeting/join", json={
+        "room_id": "e2e-room",
+        "advisor_id": "cto",
+        "policy": {"owner_scope": "autonomous", "worker_can_decide_alone": True},
+    })
     assert r.json()["ok"] is True
 
     # 2. Push 3 utterances
@@ -617,7 +769,7 @@ def test_full_lifecycle_join_transcript_check_leave(client):
     # 4. Intervention check (mocked)
     advice = {
         "speak": True, "message": "Rollback first, fix forward after.",
-        "urgency": 9, "reason": "critical_outage", "touched_advisors": ["cto"],
+        "urgency": "normal", "reason": "release_option", "touched_advisors": ["cto"],
     }
     with patch("adapters.meeting_room.server.check_intervention",
                new=AsyncMock(return_value=advice)):
@@ -626,7 +778,7 @@ def test_full_lifecycle_join_transcript_check_leave(client):
             "active_advisors": ["cto"],
         })
     assert r.json()["speak"] is True
-    assert r.json()["urgency"] == 9
+    assert r.json()["urgency"] == "normal"
 
     # 5. Leave
     r = client.post("/meeting/leave", json={"room_id": "e2e-room"})

@@ -9,6 +9,8 @@
 # Requires certbot: certbot --nginx -d your.domain.com
 # ─────────────────────────────────────────────────────────────────
 
+limit_req_zone $binary_remote_addr zone=meeting_room_api:10m rate=30r/m;
+
 server {
     listen 80;
     server_name your.domain.com;
@@ -38,16 +40,22 @@ server {
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
     add_header X-Content-Type-Options nosniff always;
     add_header X-Frame-Options DENY always;
+    add_header Referrer-Policy no-referrer always;
+    add_header X-Robots-Tag noindex always;
+    add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
 
     # Request size limit for audio uploads (STT endpoint sends base64 audio)
     client_max_body_size 10M;
 
     # Proxy to hermes-meeting-room container
     location / {
+        limit_req zone=meeting_room_api burst=20 nodelay;
+
         proxy_pass         http://127.0.0.1:8790;
         proxy_http_version 1.1;
 
         proxy_set_header   Host              $host;
+        proxy_set_header   Authorization     $http_authorization;
         proxy_set_header   X-Real-IP         $remote_addr;
         proxy_set_header   X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header   X-Forwarded-Proto $scheme;

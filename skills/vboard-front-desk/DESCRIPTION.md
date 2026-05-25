@@ -1,0 +1,1 @@
+V-Board Front Desk — operator policies and communication modules: approval queue, cost guardrail, CRM memory, deal desk, document vault, incident mode, invoice follow-up, weekly board brief, and deep analysis protocols.

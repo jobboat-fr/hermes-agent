@@ -1,0 +1,1 @@
+V-Board Council — 5-stage AIWorkerCollective with weighted consensus voting, specialist departments (CFO/CTO/COO/Legal/CRM/Product), deal room activation, and 10 safety gates. Produces durable work orders; cannot send or mutate records.

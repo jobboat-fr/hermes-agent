@@ -1,0 +1,150 @@
+name: Meeting Room
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths:
+      - "adapters/meeting_room/**"
+      - "tools/meeting_room_tool.py"
+      - "toolsets.py"
+      - "tests/meeting_room/**"
+      - "docker/meeting-room/**"
+      - "docs/meeting-room-security.md"
+      - "scripts/check_meeting_room_security.py"
+      - "scripts/security/**"
+      - ".github/workflows/meeting-room.yml"
+      - "pyproject.toml"
+      - "uv.lock"
+  pull_request:
+    branches: [main]
+    paths:
+      - "adapters/meeting_room/**"
+      - "tools/meeting_room_tool.py"
+      - "toolsets.py"
+      - "tests/meeting_room/**"
+      - "docker/meeting-room/**"
+      - "docs/meeting-room-security.md"
+      - "scripts/check_meeting_room_security.py"
+      - "scripts/security/**"
+      - ".github/workflows/meeting-room.yml"
+      - "pyproject.toml"
+      - "uv.lock"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: meeting-room-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5
+
+      - name: Set up Python
+        run: uv python install 3.11
+
+      - name: Install meeting-room dependencies
+        run: |
+          uv venv .venv --python 3.11
+          . .venv/bin/activate
+          uv pip install -e ".[meeting-room,dev]"
+
+      - name: Syntax check
+        run: |
+          . .venv/bin/activate
+          python - <<'PY'
+          import py_compile
+          from pathlib import Path
+
+          paths = [
+              *Path("adapters/meeting_room").glob("*.py"),
+              Path("tools/meeting_room_tool.py"),
+              Path("scripts/check_meeting_room_security.py"),
+          ]
+          for path in paths:
+              py_compile.compile(str(path), doraise=True)
+          PY
+
+      - name: Security guardrails
+        run: |
+          . .venv/bin/activate
+          python scripts/check_meeting_room_security.py
+          bash -n scripts/security/harden-docker-published-port.sh
+
+      - name: Meeting-room tests
+        run: |
+          . .venv/bin/activate
+          python -m pytest tests/meeting_room -q
+        env:
+          ANTHROPIC_API_KEY: ""
+          OPENAI_API_KEY: ""
+          GOOGLE_API_KEY: ""
+          OPENROUTER_API_KEY: ""
+          GROQ_API_KEY: ""
+          ELEVENLABS_API_KEY: ""
+          TAVUS_API_KEY: ""
+
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+
+      - name: Build image
+        run: docker build -f docker/meeting-room/Dockerfile -t hermes-meeting-room:ci .
+
+      - name: Smoke test container
+        run: |
+          set -euo pipefail
+          docker run -d --name hermes-meeting-room-ci \
+            -e MEETING_ROOM_API_TOKEN=test-token \
+            -e MEETING_ROOM_REQUIRE_TOKEN=true \
+            -p 127.0.0.1:8790:8790 \
+            hermes-meeting-room:ci
+          trap 'docker logs hermes-meeting-room-ci || true; docker rm -f hermes-meeting-room-ci || true' EXIT
+
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8790/health >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+
+          curl -fsS http://127.0.0.1:8790/health
+
+          status="$(curl -sS -o /tmp/meeting-room-noauth.json -w '%{http_code}' http://127.0.0.1:8790/meeting/status)"
+          test "$status" = "401"
+
+          curl -fsS -H "Authorization: Bearer test-token" http://127.0.0.1:8790/meeting/status
+
+      - name: Publish GHCR image
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        run: |
+          set -euo pipefail
+          image="$(echo "ghcr.io/${GITHUB_REPOSITORY}/meeting-room" | tr '[:upper:]' '[:lower:]')"
+          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker tag hermes-meeting-room:ci "$image:${GITHUB_SHA}"
+          docker push "$image:${GITHUB_SHA}"
+          if [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+            docker tag hermes-meeting-room:ci "$image:main"
+            docker push "$image:main"
+          fi
+          if echo "${GITHUB_REF}" | grep -q '^refs/tags/v'; then
+            docker tag hermes-meeting-room:ci "$image:${GITHUB_REF_NAME}"
+            docker push "$image:${GITHUB_REF_NAME}"
+          fi

@@ -1,0 +1,27 @@
+{
+  "name": "@vboard/ops-core",
+  "version": "0.1.0",
+  "description": "V-Board operations core: routing, MCP gateway, API, and DevOps control plane.",
+  "main": "src/cli.js",
+  "bin": {
+    "vboard-ops-core": "src/cli.js"
+  },
+  "scripts": {
+    "start": "node src/cli.js api",
+    "mcp": "node src/cli.js mcp",
+    "doctor": "node src/cli.js doctor",
+    "finance": "node src/cli.js finance build",
+    "finance:status": "node src/cli.js finance status",
+    "finance:import-bank": "node src/cli.js finance import-bank",
+    "finance:pull-bank": "node src/cli.js finance pull-bank",
+    "check": "node --check src/cli.js && node tests/run.js",
+    "test": "node tests/run.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "winston": "^3.19.0"
+  }
+}

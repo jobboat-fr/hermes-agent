@@ -27,14 +27,19 @@ def run(coro):
 # ─── Fixtures ─────────────────────────────────────────────────────────────────
 
 @pytest.fixture(autouse=True)
-def reset_state():
+def reset_state(tmp_path, monkeypatch):
     """Clear shared rooms registry and transcript buffers between tests."""
-    from adapters.meeting_room import room_registry, short_term_memory as stm
+    monkeypatch.setenv("AZZCO_DATA_ROOT", str(tmp_path))
+    from adapters.meeting_room import escalation, evidence_store, room_registry, short_term_memory as stm
     room_registry.active_rooms.clear()
     stm._rooms.clear()
+    escalation.clear()
+    evidence_store._ROOM_DIRS.clear()
     yield
     room_registry.active_rooms.clear()
     stm._rooms.clear()
+    escalation.clear()
+    evidence_store._ROOM_DIRS.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -46,7 +51,7 @@ def patch_llm_key(monkeypatch):
 # ─── Registry discovery ───────────────────────────────────────────────────────
 
 class TestRegistration:
-    """All 8 tools must be discoverable through the registry."""
+    """All meeting-room tools must be discoverable through the registry."""
 
     def _load_tool_module(self):
         import importlib
@@ -59,7 +64,9 @@ class TestRegistration:
         expected = {
             "meeting_join", "meeting_leave", "meeting_transcript",
             "meeting_check", "meeting_council", "meeting_status",
-            "meeting_tts", "meeting_stt",
+            "meeting_preflight", "meeting_escalations",
+            "meeting_escalation_respond", "meeting_tavus_avatar",
+            "meeting_tavus_echo", "meeting_tts", "meeting_stt",
         }
         assert expected.issubset(names)
 
@@ -72,7 +79,7 @@ class TestRegistration:
         }
         assert "meeting_join" in toolset_tools
         assert "meeting_check" in toolset_tools
-        assert len(toolset_tools) == 8
+        assert len(toolset_tools) == 13
 
     def test_meeting_room_in_toolsets(self):
         from toolsets import get_toolset
@@ -260,8 +267,9 @@ class TestMeetingCheck:
         assert result["speak"] is False
         assert result["reason"] == "transcript_empty"
 
-    def test_check_calls_intervention(self):
-        from tools.meeting_room_tool import _meeting_check, _meeting_transcript
+    def test_check_escalates_by_default(self):
+        from tools.meeting_room_tool import _meeting_check, _meeting_join, _meeting_transcript
+        run(_meeting_join({"room_id": "r31", "advisor_id": "cfo"}))
         run(_meeting_transcript({"room_id": "r31", "text": "We need $500k budget.", "speaker_name": "Alice"}))
         mock_result = {
             "speak": True,
@@ -275,8 +283,38 @@ class TestMeetingCheck:
             new=AsyncMock(return_value=mock_result),
         ):
             result = json.loads(run(_meeting_check({"room_id": "r31"})))
+        assert result["speak"] is False
+        assert result["escalation_required"] is True
+        assert result["proposed_message"] == "The runway is 6 months at current burn."
+        assert "escalation_id" in result
+
+    def test_check_allows_autonomous_low_risk_intervention(self):
+        from tools.meeting_room_tool import _meeting_check, _meeting_join, _meeting_transcript
+        run(_meeting_join({
+            "room_id": "r31a",
+            "advisor_id": "cfo",
+            "policy": {
+                "owner_scope": "autonomous",
+                "worker_can_decide_alone": True,
+                "gate_high_urgency": True,
+            },
+        }))
+        run(_meeting_transcript({"room_id": "r31a", "text": "Can we extend the runway?", "speaker_name": "Alice"}))
+        mock_result = {
+            "speak": True,
+            "message": "A small pricing review could extend runway without cutting roadmap.",
+            "urgency": "normal",
+            "reason": "finance option",
+            "touched_advisors": ["cfo"],
+        }
+        with patch(
+            "adapters.meeting_room.intervention.check_intervention",
+            new=AsyncMock(return_value=mock_result),
+        ):
+            result = json.loads(run(_meeting_check({"room_id": "r31a"})))
         assert result["speak"] is True
-        assert "message" in result
+        assert result["escalation_required"] is False
+        assert result["gate"]["action"] == "allow"
 
     def test_check_with_room_topic_from_join(self):
         from tools.meeting_room_tool import _meeting_join, _meeting_transcript, _meeting_check
@@ -416,7 +454,8 @@ class TestMeetingTts:
                 "advisor_id": "cfo",
             })))
         assert result["ok"] is True
-        assert result["audio_base64"] == "RkFLRUFVRElP"  # base64 of b"FAKEAUDIO"
+        assert result["audio"]["bytes"] == len(fake_audio)
+        assert result["audio"]["filename"].endswith(".mp3")
         assert result["mime_type"] == "audio/mpeg"
 
 
@@ -503,6 +542,100 @@ class TestMeetingStt:
 
 
 # ─── Shared-state: server + native tool see same rooms ────────────────────────
+
+class TestMeetingEvidenceAndGates:
+
+    def test_preflight_persists_policy(self):
+        from tools.meeting_room_tool import _meeting_preflight
+        result = json.loads(run(_meeting_preflight({
+            "room_id": "gate-1",
+            "topic": "Review vendor contract",
+            "active_advisors": ["legal", "cfo"],
+            "policy": {"owner_scope": "host_approval"},
+        })))
+        assert result["ok"] is True
+        assert result["preflight"]["requires_legal_review"] is True
+        assert "manifest.json" in result["evidence"]["manifest"]
+
+    def test_transcript_extracts_commitments(self):
+        from tools.meeting_room_tool import _meeting_transcript
+        result = json.loads(run(_meeting_transcript({
+            "room_id": "commit-1",
+            "text": "I will follow up with legal tomorrow.",
+            "speaker_name": "Alice",
+        })))
+        assert len(result["commitments"]) == 1
+        assert result["commitments"][0]["status"] == "open"
+
+    def test_escalation_response_appends_ai_utterance(self):
+        from tools.meeting_room_tool import (
+            _meeting_check,
+            _meeting_escalation_respond,
+            _meeting_join,
+            _meeting_transcript,
+        )
+        from adapters.meeting_room import short_term_memory as stm
+
+        run(_meeting_join({"room_id": "gate-2", "advisor_id": "cto"}))
+        run(_meeting_transcript({
+            "room_id": "gate-2",
+            "text": "We might push a risky deploy.",
+            "speaker_name": "Alice",
+        }))
+        proposed = {
+            "speak": True,
+            "message": "Pause the deploy until rollback is rehearsed.",
+            "urgency": "high",
+            "reason": "release risk",
+            "touched_advisors": ["cto"],
+        }
+        with patch("adapters.meeting_room.intervention.check_intervention",
+                   new=AsyncMock(return_value=proposed)):
+            gated = json.loads(run(_meeting_check({"room_id": "gate-2"})))
+
+        assert gated["escalation_required"] is True
+        response = json.loads(run(_meeting_escalation_respond({
+            "room_id": "gate-2",
+            "escalation_id": gated["escalation_id"],
+            "approved": True,
+            "approver": "host",
+        })))
+        assert response["speak"] is True
+        ai_turns = [u for u in stm.recent("gate-2", 10) if u["kind"] == "ai"]
+        assert ai_turns[-1]["text"] == "Pause the deploy until rollback is rehearsed."
+
+    def test_tavus_avatar_uses_request_key_without_persisting_it(self):
+        from tools.meeting_room_tool import _meeting_tavus_avatar
+        fake_result = {
+            "ok": True,
+            "provider": "tavus",
+            "room_id": "avatar-1",
+            "advisor_id": "cfo",
+            "conversation_id": "c-123",
+            "conversation_url": "https://example.test/meet/c-123",
+            "meeting_token": "secret-token",
+        }
+        with patch("adapters.meeting_room.tavus.create_conversation",
+                   new=AsyncMock(return_value=fake_result)):
+            result = json.loads(run(_meeting_tavus_avatar({
+                "room_id": "avatar-1",
+                "advisor_id": "cfo",
+                "tavus_api_key": "tvk-user-key",
+            })))
+        assert result["ok"] is True
+        assert result["meeting_token"] == "secret-token"
+
+    def test_tavus_echo_payload(self):
+        from tools.meeting_room_tool import _meeting_tavus_echo
+        result = json.loads(run(_meeting_tavus_echo({
+            "room_id": "avatar-2",
+            "conversation_id": "c-456",
+            "text": "Here is the CFO view.",
+        })))
+        assert result["ok"] is True
+        assert result["payload"]["event_type"] == "conversation.echo"
+        assert result["payload"]["properties"]["text"] == "Here is the CFO view."
+
 
 class TestSharedRoomsRegistry:
     """
